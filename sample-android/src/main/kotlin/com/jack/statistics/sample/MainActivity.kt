@@ -126,10 +126,19 @@ private fun SampleDashboard(app: SampleApplication) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 scope.launch {
-                    val report = StatisticsNetCheck.diagnoseAndTrack("example.com", 443, 2500)
-                    refreshStatus("网络诊断: reachable=${report.reachable}, dns=${report.dnsLatencyMs}ms, tcp=${report.tcpConnectLatencyMs}ms")
+                    val dns = StatisticsNetCheck.dnsLookup("example.com")
+                    val ping = StatisticsNetCheck.ping("example.com", count = 3, timeoutMs = 2000)
+                    refreshStatus("DNS=${dns.ips.take(2)} (${dns.latencyMs}ms) | Ping(${ping.mode.wireName}) loss=${ping.packetLossPercent}% avg=${ping.avgRttMs}ms")
                 }
-            }) { Text("网络连通性诊断") }
+            }) { Text("DNS+Ping") }
+
+            Button(onClick = {
+                scope.launch {
+                    val trace = StatisticsNetCheck.traceRoute("example.com", maxHops = 8, timeoutMs = 1500)
+                    val summary = trace.hops.joinToString(" -> ") { "${it.hop}:${it.ip ?: "*"}" }
+                    refreshStatus("TraceRoute(reached=${trace.reachedTarget}, ${trace.totalDurationMs}ms): $summary")
+                }
+            }) { Text("Traceroute") }
 
             Card(
                 modifier = Modifier
@@ -142,7 +151,7 @@ private fun SampleDashboard(app: SampleApplication) {
                         refreshStatus("已触发 Compose 声明式点击埋点")
                     }
             ) {
-                Text("Compose 点击&曝光卡", modifier = Modifier.padding(12.dp))
+                Text("Compose 点击&曝光", modifier = Modifier.padding(10.dp))
             }
         }
 

@@ -2,13 +2,60 @@
 
 [English](./README.md) | **简体中文**
 
-**StatisticsSDK** 是一套基于 **Kotlin Multiplatform (KMP)** 架构的跨平台统一埋点与性能观测 SDK（支持 **Android `minSdk 24+` / `compileSdk 36`**、**iOS `14.0+`** 及 **JVM**，纯 Kotlin `commonMain` 预留 `JS/Wasm` 扩展）。
+**StatisticsSDK** 是一套基于 **Kotlin Multiplatform (KMP)** 架构的跨平台统一埋点、APM 性能观测与网络诊断 SDK（支持 **Android `minSdk 24+` / `compileSdk 36`**、**iOS `14.0+`** 及 **JVM**，纯 Kotlin `commonMain` 预留 `JS/Wasm` 扩展）。
 
 核心设计原则：**稳定、低侵入、主线程零阻塞、性能可控、双端隐私合规（同一套纯净产物同时满足国内各大应用市场与 Google Play 上架规范）、高可扩展、与 H5/小程序多端口径严格对齐**。
 
 ---
 
-## 一、模块架构与按需依赖矩阵
+## 一、项目全景功能模块图
+
+```mermaid
+flowchart TB
+    subgraph Entry["1. 对外 API 与隐私合规门面层 (:statistics-api)"]
+        API_Facade["StatisticsSDK 唯一门面\ntrack / setUserProfile / setSuperProperties / login / logout / flush"]
+        API_Privacy["两阶段隐私合规状态机\npreInit (UNCONSENTED_BASIC) -> start (CONSENTED_FULL) / OPT_OUT"]
+        API_SPI["可扩展 SPI 契约\nEventStorageEngine / EventReporter / EventInterceptor / DeviceIdProvider / RequestSigner / RemoteConfigProvider"]
+    end
+
+    subgraph Plugins["2. 可选业务与可观测插件层（按需引入、零侵入解耦）"]
+        P_Auto[":plugin-autotrack\n前后台会话 ($app_start/$app_end)\nActivity & Fragment 页面采集\n零反射安全点击 (过滤密码框/防抖)\n与 H5 口径一致的曝光判定器"]
+        P_Compose[":plugin-autotrack-compose\nTrackScreenEffect 页面路由追踪\nModifier.trackClick() 声明式点击\nModifier.trackExposure() 复用感知曝光"]
+        P_APM[":plugin-apm\n冷/热启动与自定义分段测速\nFPS 帧率与掉帧分布采样\n自身进程内存 & CPU 时间采样\n主线程 Looper 卡顿监测\n显式 OkHttp 流量 & 大图告警"]
+        P_Net[":plugin-netcheck\n接口正常/异常质量打点 ($net_quality)\n全量 DNS IP 解析测速 ($net_dns)\n多次 TCP 握手测速 ($net_tcp_ping)\n安全 ICMP Ping + TCP 自动降级 ($net_ping)\n逐跳 TTL 路由追踪 ($net_traceroute)"]
+        P_Web[":plugin-webview-bridge\nAndroid JavascriptInterface\niOS WKScriptMessageHandler\nOrigin 域名白名单 & msg_id LRU 去重"]
+        P_Debug[":statistics-debug (仅 Debug 引入)\n零悬浮窗权限应用内实时看板\n事件流抓包 / 非法校验标红 / 自监控计数"]
+    end
+
+    subgraph Core["3. 跨平台核心异步引擎层 (:statistics-core)"]
+        C_Queue["主线程无锁有界 Channel (<0.05ms)\n专用后台单线程协程串行消费\n队列溢出保护 (DROP_OLDEST / DROP_NEWEST)"]
+        C_Gov["数据治理与安全脱敏管线\n事件名/属性键正则强校验与超长截断\n数值类型一致性锁定 (Int64 vs Float64)\n内置 PII 脱敏 (手机号 / 身份证 / 邮箱)"]
+        C_Ctx["上下文合并与时间口径对齐\n四级属性优先级合并器\ndistinct_id & user_id 切换关联 ($identify)\n单调时钟 + 服务端时间防篡改校正\n事件级采样 / 短窗去重 / SDK 自监控"]
+    end
+
+    subgraph Data["4. 可配置存储与批量调度上报层 (:statistics-core)"]
+        S_Logan["LOGAN_MMAP (默认主力)\nAndroid MappedByteBuffer / iOS POSIX mmap\n先 Deflate 压缩 -> 后 AES-128 加密 -> CRC32 分帧\n异常退出自动恢复 / 游标确认 / 7天&30MB滚动清理"]
+        S_Mem["MEMORY_ONLY & CUSTOM SPI\n隐私未授权暂存 / 磁盘满无感降级\n支持注入自定义 EventStorageEngine"]
+        D_Sched["BatchUploadScheduler 组合调度\n触发：满 N 条 / 定时 T 秒 / 退后台 / Wi-Fi 恢复 / IMMEDIATE\n指数退避重试 + 随机抖动 + 弱网 3 倍降频"]
+        D_Rep["内置与可切换上报器\nKtorHttpsBatchReporter (强制 HTTPS + GZIP + 签名)\nPostHogBatchReporter (/batch/)\n支持多上报器并发分发"]
+    end
+
+    subgraph Sample["5. 示例与验收宿主 (:sample-android)"]
+        Demo["Compose 交互验证控制台\n隐私开关 / 手动与 Compose 埋点 / APM 测速 / DNS+Ping+Traceroute / 本地模拟网关"]
+    end
+
+    Demo --> Entry
+    Demo --> Plugins
+    P_Auto & P_Compose & P_APM & P_Net & P_Web --> API_Facade
+    P_Debug -.->|SdkLogSink| API_SPI
+    Entry --> C_Queue --> C_Gov --> C_Ctx
+    C_Ctx --> S_Logan & S_Mem
+    S_Logan & S_Mem --> D_Sched --> D_Rep
+```
+
+---
+
+## 二、模块架构与按需依赖矩阵
 
 | 模块 | 类型 | 必选 / 可选 | 职责说明 |
 | :--- | :--- | :---: | :--- |
@@ -17,16 +64,16 @@
 | `:plugin-autotrack` | KMP (`android`, `ios`, `jvm`) | 可选 | 前后台会话 (`$app_start`/`$app_end`)、Activity/Fragment 页面采集、零反射安全点击与列表曝光判定（零 Compose 依赖） |
 | `:plugin-autotrack-compose` | Android Library | 可选 | Jetpack Compose 页面追踪 `TrackScreenEffect` 与声明式 `Modifier.trackClick()` / `Modifier.trackExposure()` |
 | `:plugin-apm` | KMP (`android`, `ios`, `jvm`) | 可选 | 冷/热启动分段测速 `SpeedMeterTask`、FPS/自身进程内存与 CPU 采样、主线程卡顿监控、显式 OkHttp 流量与大图告警 |
-| `:plugin-netcheck` | KMP (`android`, `ios`, `jvm`) | 可选 | 网络请求质量打点 (`$net_quality`) 与主动 DNS / TCP 握手连通性诊断 (`$net_diagnosis`) |
+| `:plugin-netcheck` | KMP (`android`, `ios`, `jvm`) | 可选 | 网络请求质量打点 (`$net_quality`)、全量 DNS 解析 (`$net_dns`)、多次 TCP Ping (`$net_tcp_ping`)、ICMP Ping + 自动 TCP 降级 (`$net_ping`) 与逐跳 Traceroute (`$net_traceroute`) |
 | `:plugin-webview-bridge` | KMP (`android`, `ios`, `jvm`) | 可选 | H5 / 小程序 WebView JSBridge（Origin 域名白名单校验 + `msg_id` LRU 去重防回环） |
 | `:statistics-debug` | Android Library | 仅 Debug | 零悬浮窗权限应用内实时调试看板（建议 `debugImplementation` 引入，Release 体积为 0） |
 | `:sample-android` | Android App | 示例工程 | 全功能交互验证控制台与进程内模拟网关 |
 
 ---
 
-## 二、快速接入指南
+## 三、快速接入指南
 
-### 2.1 Gradle 依赖配置（Android 宿主）
+### 3.1 Gradle 依赖配置（Android 宿主）
 
 ```kotlin
 dependencies {
@@ -45,7 +92,7 @@ dependencies {
 }
 ```
 
-### 2.2 两阶段隐私合规初始化（国内 & Google Play 双合规）
+### 3.2 两阶段隐私合规初始化（国内 & Google Play 双合规）
 
 #### 阶段 1：`Application.onCreate()` 懒加载预初始化（耗时 `< 1ms`，零敏感读取、零建盘、零联网）
 
@@ -92,7 +139,7 @@ StatisticsSDK.start()
 StatisticsSDK.setPrivacyMode(PrivacyMode.OPT_OUT, clearLocalDataOnOptOut = true)
 ```
 
-### 2.3 手动埋点、公共属性与身份关联
+### 3.3 手动埋点、公共属性与身份关联
 
 ```kotlin
 // 1. 强类型手动埋点（推荐，编译期约束避免 int/double 混用及嵌套超大对象）
@@ -120,7 +167,7 @@ StatisticsSDK.setUserProfile(setOnce = false) {
 StatisticsSDK.logout(regenerateAnonymousId = true)
 ```
 
-### 2.4 iOS（Swift）调用示例
+### 3.4 iOS（Swift）调用示例
 
 ```swift
 // 初始化后通过桥接入口或直接调用 Kotlin 导出对象
@@ -135,9 +182,9 @@ IosStatisticsBridge.shared.login(userId: "u_8899001")
 
 ---
 
-## 三、可选插件与扩展能力使用指南
+## 四、可选插件与扩展能力使用指南
 
-### 3.1 自动采集与 Jetpack Compose 插件
+### 4.1 自动采集与 Jetpack Compose 插件
 
 ```kotlin
 // 基础自动采集（页面、会话、可选点击）
@@ -166,7 +213,7 @@ fun ProductCard(skuId: String) {
 }
 ```
 
-### 3.2 APM 性能监控与网络质量诊断
+### 4.2 APM 性能监控与全套网络诊断（DNS / TCP Ping / ICMP Ping / Traceroute）
 
 ```kotlin
 // 1. 安装 APM 插件（FPS / 内存 / CPU / 主线程卡顿）
@@ -184,12 +231,29 @@ val okHttpClient = OkHttpClient.Builder()
     .addInterceptor(OkHttpTrafficAndBigImageInterceptor(bigImageThresholdBytes = 512 * 1024L))
     .build()
 
-// 4. 网络请求质量打点 & 主动 DNS/TCP 连通性诊断
+// 4. 接口请求质量打点 ($net_quality)
 StatisticsNetCheck.trackNetQuality(urlPath = "/api/v1/order", statusCode = 200, latencyMs = 118L)
-val report = StatisticsNetCheck.diagnoseAndTrack(host = "api.your-domain.com", port = 443)
+
+// 5. 全量 DNS 解析测速 ($net_dns，返回所有 IPv4/IPv6 地址)
+val dns = StatisticsNetCheck.dnsLookup("api.your-domain.com")
+
+// 6. 多次 TCP 握手测速 ($net_tcp_ping，统计丢包率与 min/avg/max RTT)
+val tcp = StatisticsNetCheck.tcpPing(host = "api.your-domain.com", port = 443, count = 4)
+
+// 7. 安全跨平台 ICMP Ping（受限环境自动降级 TCP Ping，$net_ping）
+//    - Android：白名单校验 + 参数化 ProcessBuilder 防注入，ROM 限制时自动回退 TCP Ping
+//    - iOS：沙盒合规非特权 SOCK_DGRAM + IPPROTO_ICMP Socket（零 Shell 调用），受限时回退 TCP Ping
+val ping = StatisticsNetCheck.ping(host = "api.your-domain.com", count = 4, fallbackTcpPort = 443)
+
+// 8. 逐跳 TTL 路由追踪（支持实时跳数回调与协程取消，$net_traceroute）
+val trace = StatisticsNetCheck.traceRoute(
+    host = "api.your-domain.com",
+    maxHops = 20,
+    onHop = { hop -> println("Hop ${hop.hop}: ${hop.ip ?: "*"} (${hop.rttMs ?: "-"} ms)") }
+)
 ```
 
-### 3.3 WebView H5 埋点桥接（防循环与白名单校验）
+### 4.3 WebView H5 埋点桥接（防循环与白名单校验）
 
 ```kotlin
 // Android 端挂载受信任域名白名单
@@ -209,7 +273,7 @@ if (window.StatisticsBridge) {
 }
 ```
 
-### 3.4 自定义上报器、存储引擎与拦截器
+### 4.4 自定义上报器、存储引擎与拦截器
 
 ```kotlin
 // 切换为 PostHog 上报协议（或注册多个上报器并发分发）
@@ -225,12 +289,12 @@ StatisticsSDK.addInterceptor { event ->
 
 ---
 
-## 四、本地构建与测试验收命令
+## 五、本地构建与测试验收命令
 
 > 在 `StatisticsSDK/` 根目录下执行（确保 `local.properties` 已配置正确的 `sdk.dir`）：
 
 ```bash
-# 1. 运行跨平台核心与桥接单元测试（校验、脱敏、时间校正、Logan mmap 加密压缩恢复、退避重试、JSBridge 白名单去重）
+# 1. 运行跨平台核心、桥接与网络诊断单元测试
 ./gradlew jvmTest
 
 # 2. 编译全部 Android 模块并构建示例验证 App (Debug APK)
@@ -242,7 +306,7 @@ StatisticsSDK.addInterceptor { event ->
 
 ---
 
-## 五、数据校验规范速查
+## 六、数据校验规范速查
 
 | 校验维度 | 默认规则 | 违规处理 |
 | :--- | :--- | :--- |
