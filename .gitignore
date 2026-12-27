@@ -1,0 +1,46 @@
+# Gradle & Build outputs
+.gradle/
+build/
+**/build/
+out/
+.kotlin/
+
+# Local environment & secrets (never commit to GitHub)
+local.properties
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+*.env
+.env.*
+
+# IDE / Editors
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.fleet/
+
+# OS & misc
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Android / Profiling / Logs
+captures/
+*.hprof
+*.apk
+*.aab
+*.ap_
+*.dex
+*.log
+
+# iOS / Xcode generated artifacts
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+Pods/
+*.xcframework
